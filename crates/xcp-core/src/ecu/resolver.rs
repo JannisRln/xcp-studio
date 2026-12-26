@@ -5,6 +5,8 @@
 //! A link-time DWARF address without that evidence is never read as ECU memory.
 //! Resolved addresses are observations, NOT write permissions or durable read tokens.
 
+pub mod simulator;
+
 use std::collections::HashSet;
 use std::time::SystemTime;
 

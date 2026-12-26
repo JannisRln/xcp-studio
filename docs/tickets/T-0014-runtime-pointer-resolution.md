@@ -72,3 +72,9 @@ The prototype symbol explorer exposes link-time ELF addresses but does not relia
 - CI workflow/head SHA: [Windows run #41328876483](https://github.com/JannisRln/xcp-studio/actions/runs/41328876483) passed on `84c10b8efbf9ccea6906e2ef5cb5200b68ed835e`; fresh CI required after this documentation commit.
 - Test/fixture evidence: `crates/xcp-core/tests/runtime_pointer_resolver.rs` — 10/10 passed in Windows CI (mock-memory-only); workspace Rust tests, Clippy, frontend, docs and existing Live View E2E passed. No pointer/hardware HIL or session integration tests.
 - Known limitations and follow-ups: independently verified ECU identity/load mapping, session read serialization, stale pointer refresh, runtime expressions, live access eligibility, chart signal mapping and any public contract work remain blocked.
+
+## Simulator follow-up (Codex, feature/T-0014-xcp-simulator)
+
+Scope is limited to a private, read-only simulator session and integration fixtures for ECU-009. The fixture supplies the synthetic identity and mapping. No shared session changes, physical ECU verification, server contract, chart eligibility or write access.
+
+Run `cargo run -p xcp-core --example resolve_pointer` to trace `global_head->next->value` to address `0x1304`. The read-only simulator uses one deadline across all hops, returns a fresh observation version, and limits approved ranges to the slave's 32-bit XCP address space. The example resolves the address only. The two simulator tests in `cargo test -p xcp-core --test runtime_pointer_resolver` cover 32-bit LE, 64-bit BE, repeated resolution, NULL, timeout and high addresses.

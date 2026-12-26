@@ -62,3 +62,5 @@
 - Regression: return to ready/blocked with a new failure ticket and evidence.
 
 For requirements and milestones, see [product specification](../product-specification.md) and [roadmap](../roadmap.md).
+
+**T-0014 simulator follow-up:** Codex on `feature/T-0014-xcp-simulator` owns the isolated simulator adapter and fixtures only. Hardware and public API integration remain blocked.

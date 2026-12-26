@@ -1,13 +1,13 @@
-//! Deterministic synthetic ECU memory tests; no hardware or session I/O.
+//! Synthetic ECU fixtures for mock memory and serialized XCP simulator reads.
 
 use std::collections::BTreeMap;
 
 use xcp_core::ecu::resolver::{
-    resolve, EcuIdentity, MemoryReader, MemoryRegion, PathStep, ResolveError, RootLocation,
+    resolve, EcuIdentity, MemoryReader, PathStep, ResolveError, RootLocation,
     RuntimeMapping, MAX_MEMORY_REGIONS, MAX_PATH_STEPS, MAX_POINTER_HOPS,
 };
 use xcp_core::metadata::{
-    AddressProvenance, TargetEndian, TargetInfo, TypeDescriptor, TypeKind, TypeMember, TypedVariable,
+    AddressProvenance, TargetEndian, TargetInfo, TypeKind, TypedVariable,
 };
 
 #[derive(Default)]
@@ -60,86 +60,9 @@ impl MemoryReader for MockMemory {
     }
 }
 
-fn identity() -> EcuIdentity {
-    EcuIdentity {
-        ecu_fingerprint: [0xA1; 16],
-        image_fingerprint: [0xB2; 16],
-        session_generation: 7,
-        mapping_generation: 11,
-    }
-}
-
-fn region(start: u64, length: u64) -> MemoryRegion {
-    MemoryRegion { start, length }
-}
-
-fn target(width: u8, endian: TargetEndian) -> TargetInfo {
-    TargetInfo {
-        architecture: "synthetic-target".into(),
-        elf_address_bytes: width,
-        endian,
-    }
-}
-
-fn mapping(width: u8, endian: TargetEndian) -> RuntimeMapping {
-    RuntimeMapping {
-        identity: identity(),
-        link_region: region(0x100, 0x100),
-        runtime_region: region(0x1000, 0x100),
-        target_endian: endian,
-        pointer_bytes: width,
-    }
-}
-
-fn descriptor(name: &str, kind: TypeKind, byte_size: u64) -> TypeDescriptor {
-    TypeDescriptor {
-        name: name.to_owned(),
-        kind,
-        byte_size: Some(byte_size),
-        element_count: None,
-        element_type: None,
-        members: Vec::new(),
-    }
-}
-
-fn pointer(name: &str, width: u8) -> TypeDescriptor {
-    let mut result = descriptor("Node*", TypeKind::Pointer, u64::from(width));
-    result.element_type = Some(name.to_owned());
-    result
-}
-
-fn node(width: u8) -> TypeDescriptor {
-    let pointer = pointer("Node", width);
-    let value = descriptor("u32", TypeKind::UnsignedInteger, 4);
-    TypeDescriptor {
-        name: "Node".to_owned(),
-        kind: TypeKind::Structure,
-        byte_size: Some(u64::from(width) + 4),
-        element_count: None,
-        element_type: None,
-        members: vec![
-            TypeMember {
-                name: "next".to_owned(),
-                byte_offset: Some(0),
-                descriptor: pointer,
-            },
-            TypeMember {
-                name: "value".to_owned(),
-                byte_offset: Some(u64::from(width)),
-                descriptor: value,
-            },
-        ],
-    }
-}
-
-fn variable(width: u8) -> TypedVariable {
-    TypedVariable {
-        name: "global_head".to_owned(),
-        compilation_unit: Some("fixture.c".to_owned()),
-        descriptor: pointer("Node", width),
-        address: AddressProvenance::LinkTime(0x120),
-    }
-}
+#[path = "fixtures/pointer.rs"]
+mod fixture;
+use fixture::*;
 
 fn solve<'a>(
     reader: &mut MockMemory,
@@ -467,4 +390,77 @@ fn path_depth_pointer_depth_and_region_count_are_bounded() {
         ResolveError::LimitExceeded
     );
     assert_eq!(memory.reads, MAX_POINTER_HOPS);
+}
+
+mod xcp_simulator {
+    use super::*;
+    use std::time::Duration;
+    use xcp_core::ecu::resolver::simulator::{SimulatedResolver, SimulationError};
+    use xcp_core::xcp::SimulatedSlave;
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn resolves_nested_pointers_over_xcp_and_versions_each_observation() {
+        for (width, endian) in [(4, TargetEndian::Little), (8, TargetEndian::Big)] {
+            let mut slave = SimulatedSlave::new(0x1000, 0x1000);
+            for (address, value) in [(0x1020, 0x1200u32), (0x1200, 0x1300)] {
+                if width == 4 {
+                    slave.load(address, &value.to_le_bytes()).unwrap();
+                } else {
+                    slave
+                        .load(address, &u64::from(value).to_be_bytes())
+                        .unwrap();
+                }
+            }
+            let mut session = SimulatedResolver::connect(
+                slave,
+                mapping(width, endian),
+                &[region(0x1000, 0x1000)],
+            )
+            .unwrap();
+            let node = node(width);
+            let path = [
+                PathStep::Dereference { pointee: &node },
+                PathStep::Member("next"),
+                PathStep::Dereference { pointee: &node },
+                PathStep::Member("value"),
+            ];
+            for version in 1..=2 {
+                let found = session
+                    .resolve(&variable(width), &target(width, endian), &path, TIMEOUT)
+                    .unwrap();
+                assert_eq!(found.address, 0x1300 + u64::from(width));
+                assert_eq!(found.observation_version, version);
+                assert_eq!(found.steps.len(), 4);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_expired_null_and_high_pointers_without_truncating() {
+        for (value, expected) in [
+            (0u64, ResolveError::NullPointer),
+            (0x1_0000_1020, ResolveError::OutOfRegion),
+        ] {
+            let mut slave = SimulatedSlave::new(0x1000, 0x1000);
+            slave.load(0x1020, &value.to_le_bytes()).unwrap();
+            let mut session = SimulatedResolver::connect(
+                slave,
+                mapping(8, TargetEndian::Little),
+                &[region(0x1000, 0x1000)],
+            )
+            .unwrap();
+            let node = node(8);
+            let path = [PathStep::Dereference { pointee: &node }];
+            let image = target(8, TargetEndian::Little);
+            assert!(matches!(
+                session.resolve(&variable(8), &image, &path, Duration::ZERO),
+                Err(SimulationError::Deadline)
+            ));
+            assert!(
+                matches!(session.resolve(&variable(8), &image, &path, TIMEOUT), Err(SimulationError::Resolution(err)) if err == expected)
+            );
+        }
+    }
 }

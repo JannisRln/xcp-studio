@@ -1,3 +1,3 @@
-//! ECU-side address resolution primitives; no session or hardware I/O integration.
+//! ECU-side address resolution primitives; including an isolated XCP simulator adapter.
 
 pub mod resolver;
